@@ -2,8 +2,29 @@
 
 ## [Unreleased]
 
+### Added
+
+- The client retries under a verified policy (`policy::decide`, proved in
+  `verus/policy.rs`). A connect error retries with backoff. A 5xx or a
+  lost reply retries a query, an update, and a create with a client id.
+  A plain mutation never goes out two times.
+- `LinearClient::create_issue_once` and `find_issue`, and
+  `ops::find_issue`. `create_issue_once` and `create_comment_once` look up
+  the client id again after a failed create.
+- `Error::OutcomeUnknown`: a mutation without a client id got a 5xx or
+  lost its reply. It is not transient.
+- `Operation::idempotent`, `Operation::is_idempotent` and
+  `graphql::is_query`.
+- `RetryPolicy::initial_backoff` and `RetryPolicy::with_initial_backoff`.
+
 ### Changed
 
+- **Breaking:** `policy::retry_wait_ms` is gone. `policy::decide` takes
+  its place.
+- A plain mutation that gets a 5xx or loses its reply gives
+  `Error::OutcomeUnknown`, not `Error::LinearApi` or `Error::Http`.
+- `max_rate_limit_retries` also counts retries after connect errors, and
+  after a 5xx or a lost reply on an idempotent call.
 - The `intake-desk` example moves to autumn-harvest 0.11 and harvest-camel
   0.5, and builds the plugin from this repository again.
 

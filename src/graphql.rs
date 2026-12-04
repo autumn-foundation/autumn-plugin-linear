@@ -58,6 +58,9 @@ pub struct Operation {
     pub payload_field: Option<&'static str>,
     /// True for a built-in mutation: its payload must have `success: true`.
     checks_success: bool,
+    /// True when a second run has no extra effect. The client then retries
+    /// it after a 5xx or a lost reply.
+    idempotent: bool,
 }
 
 impl std::fmt::Debug for Operation {
@@ -78,15 +81,41 @@ impl std::fmt::Debug for Operation {
 impl Operation {
     /// Make an operation from your own query. `root` names the field of
     /// `data` that [`extract`](Self::extract) reads.
+    ///
+    /// A document that starts with `{` or `query` is a query: the client
+    /// retries it after a 5xx or a lost reply. All other documents count as
+    /// mutations, which the client never sends two times. Use
+    /// [`idempotent`](Self::idempotent) for a mutation that is safe to send
+    /// again.
     #[must_use]
     pub fn new(query: impl Into<String>, variables: Value, root: &'static str) -> Self {
+        let query = query.into();
+        let idempotent = is_query(&query);
         Self {
-            query: query.into(),
+            query,
             variables,
             root,
             payload_field: None,
             checks_success: false,
+            idempotent,
         }
+    }
+
+    /// Mark the operation safe to send two times: a second run has no extra
+    /// effect. For example, a create with a client `id` (Linear refuses a
+    /// second entity with the same id), or an update that sets fixed
+    /// values.
+    #[must_use]
+    pub const fn idempotent(mut self) -> Self {
+        self.idempotent = true;
+        self
+    }
+
+    /// `true` when the client may send the operation again after a 5xx or
+    /// a lost reply.
+    #[must_use]
+    pub const fn is_idempotent(&self) -> bool {
+        self.idempotent
     }
 
     /// Make a mutation whose payload has `success` and `field`.
@@ -102,7 +131,14 @@ impl Operation {
             root,
             payload_field: field,
             checks_success: true,
+            idempotent: false,
         }
+    }
+
+    /// Mark the operation idempotent when `yes` is true.
+    const fn idempotent_if(mut self, yes: bool) -> Self {
+        self.idempotent |= yes;
+        self
     }
 
     /// The request body: `{"query": ..., "variables": ...}`.
@@ -203,6 +239,30 @@ pub fn parse_response(status: u16, retry_after: Option<&str>, body: &[u8]) -> Re
     match parsed.get_mut("data").map(Value::take) {
         Some(data) if data.is_object() => Ok(data),
         _ => Err(unexpected("the answer has no data")),
+    }
+}
+
+/// `true` when the document is a query: it starts with `{` or with the
+/// `query` keyword. All other documents count as mutations, so a document
+/// that the client cannot read never goes out two times.
+#[must_use]
+pub fn is_query(document: &str) -> bool {
+    let rest = skip_ignored(document);
+    if rest.starts_with('{') {
+        return true;
+    }
+    rest.strip_prefix("query")
+        .is_some_and(|after| !after.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+}
+
+/// Skip white space, commas, a byte order mark and `#` comments.
+fn skip_ignored(mut text: &str) -> &str {
+    loop {
+        text = text.trim_start_matches(|c: char| c.is_whitespace() || c == ',' || c == '\u{feff}');
+        match text.strip_prefix('#') {
+            Some(comment) => text = comment.find('\n').map_or("", |end| &comment[end..]),
+            None => return text,
+        }
     }
 }
 
@@ -678,6 +738,7 @@ pub mod ops {
             "issueCreate",
             Some("issue"),
         )
+        .idempotent_if(input.id.is_some())
     }
 
     /// `issueUpdate`. The result is the issue.
@@ -691,6 +752,7 @@ pub mod ops {
             "issueUpdate",
             Some("issue"),
         )
+        .idempotent_if(true)
     }
 
     /// `commentCreate`. The result is the comment.
@@ -701,6 +763,20 @@ pub mod ops {
             json!({ "input": input }),
             "commentCreate",
             Some("comment"),
+        )
+        .idempotent_if(input.id.is_some())
+    }
+
+    /// Find an issue by its UUID. The result is a connection with zero or
+    /// one node, so a missing issue is not an error.
+    #[must_use]
+    pub fn find_issue(id: &str) -> Operation {
+        Operation::new(
+            format!(
+                "query AutumnFindIssue($id: ID!) {{ issues(filter: {{ id: {{ eq: $id }} }}, first: 1) {{ nodes {{ {ISSUE_FIELDS} }} }} }}"
+            ),
+            json!({ "id": id }),
+            "issues",
         )
     }
 
@@ -733,6 +809,7 @@ pub mod ops {
             "agentActivityCreate",
             Some("agentActivity"),
         )
+        .idempotent_if(id.is_some())
     }
 
     /// `agentSessionUpdate` with `addedExternalUrls`. Linear then does not

@@ -25,7 +25,7 @@ All gates pass before a push. `Cargo.lock` is committed (both workspaces).
 |---|---|---|
 | `error` | `Error`, `ErrorKind`, `status()`, `is_transient()`, `to_autumn_error()` | `autumn_web`, `thiserror` |
 | `types` | `OrganizationId`, `EventType`, `Action`, `DeliveryId`, `Actor` | `error` |
-| `policy` | Pure decisions: replay window, refresh, retry, claim state | none |
+| `policy` | Pure decisions: replay window, refresh, retry decision, unknown outcome, claim state | none |
 | `verify` | `SecretSet`, hex HMAC | `hmac`, `sha2`, `hex` |
 | `event` | `WebhookEvent`, typed views | `types` |
 | `config` | `LinearConfig`: `[linear]` + `LINEAR_*` | `types`, `verify`, `client`, `policy`, `oauth` |
@@ -62,7 +62,9 @@ Webhook flow:
 - Never `?` an `Error` into `AutumnError`. Call `to_autumn_error()`.
 - HMAC checks run on raw bytes, before any parsing, in constant time.
   Route and check time on signed body fields, never on headers.
-- Retry only rate-limited calls. A mutation must not run two times.
+- Retries follow `policy::decide`. A mutation without a client id never
+  goes out again after a 5xx or a lost reply: return `OutcomeUnknown`.
+  Mark an operation idempotent only when a second run has no extra effect.
 - Time and randomness come from `AppState::clock()` and
   `AppState::entropy()`.
 - `Plugin::build` has no side effects. IO happens in the `on_startup` hook.
