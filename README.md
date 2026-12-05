@@ -5,7 +5,7 @@ Build Linear apps on [Autumn](https://autumn-web.app). The plugin adds:
 - **Signed webhooks**, routed by type and action, with a replay window and
   a duplicate guard.
 - **OAuth install** (PKCE, `actor=app`) with token refresh per workspace.
-- **A GraphQL client** that retries rate-limited calls, and
+- **A GraphQL client** with verified retry rules: a mutation never runs two times by accident, and
   **transport-free operations** that any carrier can send (San Mateo, camel).
 
 ## Quickstart
@@ -127,7 +127,7 @@ async fn on_agent_session(ctx: WebhookContext) -> AutumnResult<()> {
 | `after_install_path` | `LINEAR_AFTER_INSTALL_PATH` | `/` | Local path after an install. Gets `organization=`. |
 | `prompt_consent` | `LINEAR_PROMPT_CONSENT` | `true` | Send `prompt=consent`, so a user can install in a second workspace. |
 | `webhook_tolerance_secs` | `LINEAR_WEBHOOK_TOLERANCE_SECS` | `60` | Replay window (1–600). |
-| `max_rate_limit_retries` | `LINEAR_MAX_RATE_LIMIT_RETRIES` | `3` | Retries of a rate-limited call (0–10). |
+| `max_rate_limit_retries` | `LINEAR_MAX_RATE_LIMIT_RETRIES` | `3` | Retries of a call (0–10): rate limits and connect errors, and 5xx or lost replies of idempotent calls. |
 | `max_rate_limit_wait_secs` | `LINEAR_MAX_RATE_LIMIT_WAIT_SECS` | `10` | Longest wait before one retry (0–300). |
 
 Precedence: `LinearPlugin::configure` > environment > `autumn.toml` >
@@ -186,19 +186,50 @@ async fn triage(linear: Linear, org: OrganizationId) -> AutumnResult<()> {
 ```
 
 Helpers: `viewer`, `organization`, `issue`, `issues` (one page,
-`Connection<Issue>`), `create_issue`, `update_issue`, `create_comment`,
-`create_comment_once`, `find_comment`, `create_agent_activity`,
+`Connection<Issue>`), `create_issue`, `create_issue_once`, `find_issue`,
+`update_issue`, `create_comment`, `create_comment_once`, `find_comment`,
+`create_agent_activity`,
 `create_agent_activity_with_id`, `add_agent_session_url`,
 `create_webhook`, `delete_webhook`. `query::<T>()` runs your own document.
 
-The client retries only rate-limited calls (429, or `RATELIMITED` with no
-`data`). It waits for `Retry-After`, else until
-`X-RateLimit-Requests-Reset`, else 1 second. A wait longer than `max_rate_limit_wait_secs`
-stops the retries: `Error::RateLimited` keeps the wait, so a job queue can
-run the work later. A retry of another failure can run a mutation two
-times, so the client does not do it. Give each mutation a client id
-(`with_stable_id`) and look it up before you create it again. The client
-does not follow redirects.
+The client retries a call only when a second send cannot run a mutation
+two times:
+
+| Outcome | Query, update, or create with a client id | Other mutation |
+|---|---|---|
+| 429, or `RATELIMITED` with no `data` | Retry after the wait | Retry after the wait |
+| Connect error (nothing sent) | Retry with backoff | Retry with backoff |
+| 5xx or lost reply | Retry with backoff | Stop: `Error::OutcomeUnknown` |
+| Other errors | Stop | Stop |
+
+The rate-limit wait is `Retry-After`, else `X-RateLimit-Requests-Reset`,
+else 1 second. A wait longer than `max_rate_limit_wait_secs` stops the
+retries: `Error::RateLimited` keeps the wait, so a job queue can run the
+work later. `Error::OutcomeUnknown` means that Linear can have run the
+mutation. It is not transient: check for the result first.
+
+To make a create safe to retry, give it a client id (`with_stable_id`) and
+use a `*_once` call. `create_issue_once` looks up the id, creates the
+issue only when it is missing, and looks again when the create fails, so
+a lost reply still gives the issue:
+
+```rust,no_run
+use autumn_plugin_linear::graphql::IssueCreate;
+use autumn_plugin_linear::{Error, LinearClient};
+
+async fn open_alert(client: &LinearClient, team_id: &str) -> Result<String, Error> {
+    // One alert, one id: a second run finds the first issue.
+    let input = IssueCreate::new(team_id, "Disk full on db-1").with_stable_id("alert:db-1:disk");
+    let (issue, created) = client.create_issue_once(&input).await?;
+    if created {
+        tracing::info!(issue = ?issue.identifier, "opened");
+    }
+    Ok(issue.id)
+}
+```
+
+`verus/policy.rs` proves these rules, and CI runs Verus. The client does
+not follow redirects.
 
 ### Other carriers
 

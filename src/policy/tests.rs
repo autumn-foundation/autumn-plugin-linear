@@ -63,13 +63,53 @@ fn body(text: &str, name: &str, spec: bool) -> String {
             _ => {}
         }
     }
-    strip_block_comments(&text[start..end])
+    let mut text = strip_block_comments(&text[start..end]);
+    // Spec-only parts: proof blocks, loop invariants and asserts.
+    while let Some(p) = text.find("proof {") {
+        let open = p + "proof ".len();
+        let close = open + balanced_len(&text[open..]);
+        text.replace_range(p..close, "");
+    }
+    while let Some(p) = text.find("invariant") {
+        let end = p + text[p..].find("decreases").unwrap_or(0);
+        let end = end + text[end..].find('{').unwrap_or(0);
+        text.replace_range(p..end, "");
+    }
+    while let Some(p) = text.find("assert(") {
+        let end = p + text[p..].find(");").map_or(0, |e| e + 2);
+        text.replace_range(p..end, "");
+    }
+    let flat: String = text
         .lines()
         .map(|l| l.split("//").next().unwrap_or(""))
         .collect::<String>()
         .chars()
         .filter(|c| !c.is_whitespace())
-        .collect()
+        .collect();
+    // Verus wants `i = i + 1` and typed `let` lines; match arms end in `},`.
+    flat.replace("},", "}")
+        .replace(",)", ")")
+        .replace(":u64=", "=")
+        .replace(":u32=", "=")
+        .replace("i=i+1;", "i+=1;")
+}
+
+/// The length of the balanced `{ ... }` block at the start of `text`.
+fn balanced_len(text: &str) -> usize {
+    let mut depth = 0_i32;
+    for (i, c) in text.char_indices() {
+        match c {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return i + 1;
+                }
+            }
+            _ => {}
+        }
+    }
+    text.len()
 }
 
 #[test]
@@ -79,7 +119,9 @@ fn verus_bodies_match() {
     for name in [
         "timestamp_fresh",
         "needs_refresh",
-        "retry_wait_ms",
+        "backoff_ms",
+        "decide",
+        "outcome_unknown",
         "claim",
         "complete",
         "release",
@@ -99,6 +141,19 @@ fn the_drift_check_sees_changes() {
     assert_eq!(body(code, "f", false), "x+1");
     assert_eq!(constants(code).get("A").map(String::as_str), Some("u64=1;"));
     assert_eq!(strip_block_comments("a/*b*/c/*d"), "ac");
+    // Spec-only parts do not count; a code change does.
+    let spec = "pub fn g(x: u64) -> (r: u64)\n    ensures r == x,\n{\n    proof { lemma(); }\n    assert(x == x);\n    let mut i: u32 = 0;\n    i = i + 1;\n    x\n}\n";
+    let same = "pub fn g(x: u64) -> u64 {\n    let mut i = 0;\n    i += 1;\n    x\n}\n";
+    let changed = "pub fn g(x: u64) -> u64 {\n    let mut i = 0;\n    i += 2;\n    x\n}\n";
+    assert_eq!(body(spec, "g", true), body(same, "g", false));
+    assert_ne!(body(spec, "g", true), body(changed, "g", false));
+    let code = include_str!("../policy.rs");
+    let spec = include_str!("../../verus/policy.rs");
+    let mutated = code.replace("=> !idempotent,", "=> idempotent,");
+    assert_ne!(
+        body(&mutated, "outcome_unknown", false),
+        body(spec, "outcome_unknown", true)
+    );
 }
 
 #[test]
@@ -183,36 +238,135 @@ proptest! {
 
 // -------------------------------------------------------------------- retry
 
+const RULE: RetryRule = RetryRule {
+    max_attempts: 3,
+    initial_backoff_ms: 100,
+    max_wait_ms: 1_000,
+};
+
 #[test]
-fn retry_edges() {
-    assert_eq!(retry_wait_ms(true, 0, 3, 1_000, 10_000), Some(1_000));
-    assert_eq!(retry_wait_ms(true, 2, 3, 10_000, 10_000), Some(10_000));
-    assert_eq!(retry_wait_ms(true, 3, 3, 1_000, 10_000), None);
-    assert_eq!(retry_wait_ms(true, 0, 0, 1_000, 10_000), None);
-    assert_eq!(retry_wait_ms(true, 0, 3, 10_001, 10_000), None);
-    assert_eq!(retry_wait_ms(false, 0, 3, 1_000, 10_000), None);
+fn backoff_doubles_and_caps() {
+    assert_eq!(backoff_ms(100, 0, 1_000), 100);
+    assert_eq!(backoff_ms(100, 1, 1_000), 100);
+    assert_eq!(backoff_ms(100, 2, 1_000), 200);
+    assert_eq!(backoff_ms(100, 4, 1_000), 800);
+    assert_eq!(backoff_ms(100, 5, 1_000), 1_000);
+    assert_eq!(backoff_ms(5_000, 1, 1_000), 1_000);
+    assert_eq!(backoff_ms(u64::MAX, 60, u64::MAX), u64::MAX);
+    assert_eq!(backoff_ms(1, u32::MAX, 8), 8);
+    assert_eq!(backoff_ms(0, u32::MAX, 8), 0);
+}
+
+#[test]
+fn decide_table() {
+    use Outcome::*;
+    let d = |o, a, idem, ra| decide(o, a, idem, ra, &RULE);
+    assert_eq!(d(Success, 1, false, None), Step::Done);
+    assert_eq!(d(ClientError, 1, true, None), Step::Done);
+    assert_eq!(d(RateLimited, 1, false, Some(500)), Step::Retry(500));
+    assert_eq!(d(RateLimited, 1, false, None), Step::Retry(1_000));
+    assert_eq!(d(RateLimited, 1, false, Some(1_001)), Step::GiveUp);
+    assert_eq!(d(RateLimited, 3, false, Some(1)), Step::GiveUp);
+    assert_eq!(d(NotSent, 1, false, None), Step::Retry(100));
+    assert_eq!(d(NotSent, 2, false, None), Step::Retry(200));
+    assert_eq!(d(NotSent, 3, false, None), Step::GiveUp);
+    assert_eq!(d(ServerError, 1, false, None), Step::GiveUp);
+    assert_eq!(d(MaybeSent, 1, false, None), Step::GiveUp);
+    assert_eq!(d(ServerError, 2, true, None), Step::Retry(200));
+    assert_eq!(d(MaybeSent, 1, true, None), Step::Retry(100));
+    assert_eq!(d(MaybeSent, 3, true, None), Step::GiveUp);
+}
+
+#[test]
+fn unknown_outcome_table() {
+    use Outcome::*;
+    assert!(outcome_unknown(ServerError, false));
+    assert!(outcome_unknown(MaybeSent, false));
+    assert!(!outcome_unknown(ServerError, true));
+    assert!(!outcome_unknown(NotSent, false));
+    assert!(!outcome_unknown(RateLimited, false));
+    assert!(!outcome_unknown(ClientError, false));
+    assert!(!outcome_unknown(Success, false));
+}
+
+fn outcome() -> impl Strategy<Value = Outcome> {
+    prop_oneof![
+        Just(Outcome::Success),
+        Just(Outcome::RateLimited),
+        Just(Outcome::ServerError),
+        Just(Outcome::NotSent),
+        Just(Outcome::MaybeSent),
+        Just(Outcome::ClientError),
+    ]
 }
 
 proptest! {
+    // Same properties as the Verus `ensures` clauses.
     #[test]
-    fn retry_matches_the_spec(limited: bool, done: u32, max: u32, hint: u64, cap: u64) {
-        let r = retry_wait_ms(limited, done, max, hint, cap);
-        let may = limited && done < max && hint <= cap;
-        prop_assert_eq!(r.is_some(), may);
-        if let Some(wait) = r {
-            prop_assert_eq!(wait, hint);
-            prop_assert!(wait <= cap);
+    fn decide_invariants(
+        o in outcome(),
+        attempt in 0u32..20,
+        idem: bool,
+        ra in proptest::option::of(0u64..5_000),
+        max_attempts in 1u32..=MAX_RETRIES + 1,
+        init in 0u64..10_000,
+        cap in 0u64..10_000,
+    ) {
+        let rule = RetryRule { max_attempts, initial_backoff_ms: init, max_wait_ms: cap };
+        let step = decide(o, attempt, idem, ra, &rule);
+        let wait = ra.unwrap_or(DEFAULT_RETRY_WAIT_MS);
+        let maybe_ran = matches!(o, Outcome::ServerError | Outcome::MaybeSent);
+        if o == Outcome::RateLimited && attempt < max_attempts && wait <= cap {
+            prop_assert_eq!(step, Step::Retry(wait));
+        }
+        if (o == Outcome::NotSent || (maybe_ran && idem)) && attempt < max_attempts {
+            prop_assert_eq!(step, Step::Retry(backoff_ms(init, attempt, cap)));
+        }
+        match step {
+            Step::Retry(w) => {
+                prop_assert!(attempt < max_attempts);
+                prop_assert!(w <= cap);
+                prop_assert!(idem || !maybe_ran, "a create went out two times");
+            }
+            Step::Done => prop_assert!(matches!(o, Outcome::Success | Outcome::ClientError)),
+            Step::GiveUp => prop_assert!(!matches!(o, Outcome::Success | Outcome::ClientError)),
         }
     }
 
+    /// A model of the client loop: a create that is not idempotent reaches
+    /// Linear with a possible run at most one time, and then it reports
+    /// an unknown outcome.
     #[test]
-    fn a_retry_loop_always_stops(max in 0_u32..=MAX_RETRIES, hint in 0_u64..2_000) {
-        let mut done = 0;
-        while retry_wait_ms(true, done, max, hint, 10_000).is_some() {
-            done += 1;
-            prop_assert!(done <= max);
+    fn loop_sends_a_create_at_most_once(
+        replies in proptest::collection::vec(outcome(), 11),
+        max_attempts in 1u32..=MAX_RETRIES + 1,
+    ) {
+        let rule = RetryRule { max_attempts, initial_backoff_ms: 1, max_wait_ms: 10_000 };
+        let mut ran = 0;
+        let mut attempt = 1;
+        loop {
+            let o = replies[(attempt - 1) as usize];
+            if matches!(o, Outcome::ServerError | Outcome::MaybeSent) {
+                ran += 1;
+            }
+            if let Step::Retry(_) = decide(o, attempt, false, None, &rule) {
+                attempt += 1;
+            } else {
+                prop_assert!(ran <= 1);
+                prop_assert_eq!(ran == 1, outcome_unknown(o, false));
+                break;
+            }
         }
-        prop_assert_eq!(done, max);
+        prop_assert!(attempt <= max_attempts);
+    }
+
+    /// Same value as the Verus `spec_backoff`, from an independent
+    /// formula: `min(initial * 2^(attempt - 1), cap)`, in `u128`.
+    #[test]
+    fn backoff_matches_closed_form(init: u64, n in 0u32..200, cap: u64) {
+        let exp = n.saturating_sub(1).min(64);
+        let want = (u128::from(init) << exp).min(u128::from(cap));
+        prop_assert_eq!(u128::from(backoff_ms(init, n, cap)), want);
     }
 }
 

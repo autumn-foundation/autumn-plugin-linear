@@ -37,6 +37,8 @@ pub enum ErrorKind {
     GraphQl,
     /// Linear rate-limited the call and the retries ran out.
     RateLimited,
+    /// A mutation got a 5xx or lost its reply. Linear can have run it.
+    OutcomeUnknown,
     /// Linear answered 200, but the body has the wrong shape.
     UnexpectedResponse,
     /// Another delivery of this webhook still runs.
@@ -119,6 +121,15 @@ pub enum Error {
         retry_after: Option<Duration>,
     },
 
+    /// A mutation without a client id got a 5xx or lost its reply. Linear
+    /// can have run it. The client does not send it again. Give the input a
+    /// client id and use a `*_once` call to make it safe to retry.
+    #[error("linear {operation}: outcome unknown (the request can have run)")]
+    OutcomeUnknown {
+        /// The root field of the operation, for example `issueCreate`.
+        operation: &'static str,
+    },
+
     /// Linear answered 200, but the body has the wrong shape.
     #[error("linear response has the wrong shape: {0}")]
     UnexpectedResponse(String),
@@ -182,6 +193,7 @@ impl Error {
             Self::LinearApi { .. } => ErrorKind::LinearApi,
             Self::GraphQl(_) => ErrorKind::GraphQl,
             Self::RateLimited { .. } => ErrorKind::RateLimited,
+            Self::OutcomeUnknown { .. } => ErrorKind::OutcomeUnknown,
             Self::UnexpectedResponse(_) => ErrorKind::UnexpectedResponse,
             Self::InProgress(_) => ErrorKind::InProgress,
             Self::StateMismatch => ErrorKind::StateMismatch,
@@ -212,6 +224,7 @@ impl Error {
             ErrorKind::Http
             | ErrorKind::LinearApi
             | ErrorKind::GraphQl
+            | ErrorKind::OutcomeUnknown
             | ErrorKind::UnexpectedResponse => StatusCode::BAD_GATEWAY,
             ErrorKind::RateLimited | ErrorKind::RefreshBackoff | ErrorKind::MissingRuntime => {
                 StatusCode::SERVICE_UNAVAILABLE
@@ -226,6 +239,8 @@ impl Error {
     /// deliveries are transient. Use this rule to tell a job queue or a
     /// workflow engine to retry. A retry of a mutation after a transport
     /// error or a 5xx can run it two times: give the mutation a client id.
+    /// [`Error::OutcomeUnknown`] is not transient: check for the result
+    /// first.
     #[must_use]
     pub const fn is_transient(&self) -> bool {
         match self {

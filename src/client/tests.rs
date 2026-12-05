@@ -149,8 +149,17 @@ async fn server_errors_and_graphql_errors_do_not_retry() {
         .await
         .expect_err("fails");
     assert!(
-        matches!(err, Error::LinearApi { status: 502, .. }),
+        matches!(
+            err,
+            Error::OutcomeUnknown {
+                operation: "commentCreate"
+            }
+        ),
         "{err:?}"
+    );
+    assert!(
+        !err.is_transient(),
+        "an unknown outcome is not safe to retry"
     );
     assert_eq!(
         stub.requests().len(),
@@ -392,4 +401,316 @@ async fn create_comment_once_finds_an_earlier_comment() {
         .await
         .expect("activity");
     assert_eq!(stub.requests()[3].json()["variables"]["input"]["id"], "a-9");
+}
+
+// ── Retry policy and safe creates ────────────────────────────────────
+
+fn fast(stub: &Stub) -> LinearClient {
+    client(stub, Credential::api_key("k")).with_retry(
+        RetryPolicy::new(2, Duration::from_secs(1)).with_initial_backoff(Duration::from_millis(1)),
+    )
+}
+
+fn short_timeout(stub: &Stub) -> LinearClient {
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_millis(100))
+        .build()
+        .expect("http client builds");
+    LinearClient::from_parts(http, Credential::api_key("k"))
+        .with_endpoint(stub.graphql_url())
+        .with_retry(
+            RetryPolicy::new(2, Duration::from_secs(1))
+                .with_initial_backoff(Duration::from_millis(1)),
+        )
+}
+
+fn issue_json(id: &str) -> serde_json::Value {
+    json!({"id": id, "identifier": "ENG-1", "title": "T", "labels": {"nodes": []}})
+}
+
+#[tokio::test]
+async fn a_query_retries_a_server_error() {
+    let stub = Stub::start(vec![
+        StubResponse::text(503, "down"),
+        StubResponse::json(200, &json!({"data": {"viewer": {"id": "u", "name": "N"}}})),
+    ])
+    .await;
+    let viewer = fast(&stub).viewer().await.expect("retry works");
+    assert_eq!(viewer.id, "u");
+    assert_eq!(stub.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_query_retries_a_lost_reply() {
+    let stub = Stub::start(vec![
+        StubResponse::json(200, &json!({"data": {"viewer": {"id": "u", "name": "N"}}}))
+            .delayed(Duration::from_millis(500)),
+        StubResponse::json(200, &json!({"data": {"viewer": {"id": "u", "name": "N"}}})),
+    ])
+    .await;
+    short_timeout(&stub).viewer().await.expect("retry works");
+    assert_eq!(stub.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_query_server_error_stops_when_retries_run_out() {
+    let stub = Stub::start(vec![
+        StubResponse::text(500, "a"),
+        StubResponse::text(500, "b"),
+        StubResponse::text(500, "c"),
+    ])
+    .await;
+    let err = fast(&stub).viewer().await.expect_err("fails");
+    assert!(
+        matches!(err, Error::LinearApi { status: 500, .. }),
+        "{err:?}"
+    );
+    assert!(err.is_transient());
+    assert_eq!(stub.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn a_plain_create_is_not_sent_again_after_a_lost_reply() {
+    let stub = Stub::start(vec![
+        StubResponse::json(
+            200,
+            &json!({"data": {"issueCreate": {"success": true, "issue": issue_json("i-1")}}}),
+        )
+        .delayed(Duration::from_millis(500)),
+    ])
+    .await;
+    let err = short_timeout(&stub)
+        .create_issue(&IssueCreate::new("team-1", "T"))
+        .await
+        .expect_err("lost reply");
+    assert!(
+        matches!(
+            err,
+            Error::OutcomeUnknown {
+                operation: "issueCreate"
+            }
+        ),
+        "{err:?}"
+    );
+    assert_eq!(
+        stub.requests().len(),
+        1,
+        "a mutation must not run two times"
+    );
+}
+
+#[tokio::test]
+async fn a_create_with_a_client_id_retries_a_server_error() {
+    let stub = Stub::start(vec![
+        StubResponse::text(502, "bad gateway"),
+        StubResponse::json(
+            200,
+            &json!({"data": {"issueCreate": {"success": true, "issue": issue_json("i-1")}}}),
+        ),
+    ])
+    .await;
+    let input = IssueCreate::new("team-1", "T").with_stable_id("alert-42");
+    let issue = fast(&stub).create_issue(&input).await.expect("retry works");
+    assert_eq!(issue.id, "i-1");
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[0].body, requests[1].body,
+        "the retry sends the same id"
+    );
+}
+
+#[tokio::test]
+async fn a_rate_limited_mutation_retries_because_linear_did_not_run_it() {
+    let stub = Stub::start(vec![
+        limited("0"),
+        StubResponse::json(
+            200,
+            &json!({"data": {"commentCreate": {"success": true, "comment": {"id": "c-1"}}}}),
+        ),
+    ])
+    .await;
+    fast(&stub)
+        .create_comment(&CommentCreate::new("i-1", "hi"))
+        .await
+        .expect("retry works");
+    assert_eq!(stub.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn a_connect_error_has_a_known_outcome() {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .expect("binds")
+        .local_addr()
+        .expect("addr")
+        .port();
+    let err = LinearClient::new(Credential::api_key("k"))
+        .expect("builds")
+        .with_endpoint(format!("http://127.0.0.1:{port}/graphql"))
+        .with_retry(RetryPolicy::new(1, Duration::ZERO))
+        .create_comment(&CommentCreate::new("i-1", "hi"))
+        .await
+        .expect_err("refused");
+    assert_eq!(err.kind(), ErrorKind::Http);
+}
+
+#[tokio::test]
+async fn create_issue_once_finds_an_earlier_issue() {
+    let stub = Stub::data(&[json!({"issues": {"nodes": [issue_json("i-1")]}})]).await;
+    let input = IssueCreate::new("team-1", "T").with_stable_id("alert-42");
+    let (issue, created) = fast(&stub).create_issue_once(&input).await.expect("found");
+    assert_eq!((issue.id.as_str(), created), ("i-1", false));
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].json()["variables"]["id"],
+        input.id.clone().expect("has an id")
+    );
+}
+
+#[tokio::test]
+async fn create_issue_once_creates_a_new_issue() {
+    let stub = Stub::data(&[
+        json!({"issues": {"nodes": []}}),
+        json!({"issueCreate": {"success": true, "issue": issue_json("i-2")}}),
+    ])
+    .await;
+    let input = IssueCreate::new("team-1", "T").with_stable_id("alert-43");
+    let (issue, created) = fast(&stub).create_issue_once(&input).await.expect("made");
+    assert_eq!((issue.id.as_str(), created), ("i-2", true));
+    assert_eq!(
+        stub.requests()[1].json()["variables"]["input"]["id"],
+        input.id.clone().expect("has an id")
+    );
+}
+
+#[tokio::test]
+async fn create_issue_once_confirms_a_create_that_ran() {
+    // The create runs, but Linear refuses the retry as a duplicate. The
+    // lookup finds the issue.
+    let stub = Stub::start(vec![
+        StubResponse::json(200, &json!({"data": {"issues": {"nodes": []}}})),
+        StubResponse::text(502, "bad gateway"),
+        StubResponse::json(
+            200,
+            &json!({"errors": [{"message": "Entity already exists"}]}),
+        ),
+        StubResponse::json(
+            200,
+            &json!({"data": {"issues": {"nodes": [issue_json("i-3")]}}}),
+        ),
+    ])
+    .await;
+    let input = IssueCreate::new("team-1", "T").with_stable_id("alert-44");
+    let (issue, created) = fast(&stub)
+        .create_issue_once(&input)
+        .await
+        .expect("confirmed");
+    assert_eq!((issue.id.as_str(), created), ("i-3", true));
+    assert_eq!(stub.requests().len(), 4);
+}
+
+#[tokio::test]
+async fn create_issue_once_returns_the_error_when_no_issue_exists() {
+    let stub = Stub::start(vec![
+        StubResponse::json(200, &json!({"data": {"issues": {"nodes": []}}})),
+        StubResponse::json(200, &json!({"errors": [{"message": "team not found"}]})),
+        StubResponse::json(200, &json!({"data": {"issues": {"nodes": []}}})),
+    ])
+    .await;
+    let input = IssueCreate::new("team-x", "T").with_stable_id("alert-45");
+    let err = fast(&stub)
+        .create_issue_once(&input)
+        .await
+        .expect_err("fails");
+    assert_eq!(err.kind(), ErrorKind::GraphQl);
+}
+
+#[tokio::test]
+async fn create_issue_once_needs_a_client_id() {
+    let stub = Stub::start(vec![]).await;
+    let err = fast(&stub)
+        .create_issue_once(&IssueCreate::new("team-1", "T"))
+        .await
+        .expect_err("needs an id");
+    assert_eq!(err.kind(), ErrorKind::InvalidRequest);
+    assert!(stub.requests().is_empty());
+}
+
+#[tokio::test]
+async fn create_comment_once_confirms_a_create_that_ran() {
+    let stub = Stub::start(vec![
+        StubResponse::json(200, &json!({"data": {"comments": {"nodes": []}}})),
+        StubResponse::text(500, "a"),
+        StubResponse::text(500, "b"),
+        StubResponse::text(500, "c"),
+        StubResponse::json(
+            200,
+            &json!({"data": {"comments": {"nodes": [{"id": "c-7"}]}}}),
+        ),
+    ])
+    .await;
+    let input = CommentCreate::new("i-1", "x").with_stable_id("k7");
+    let (comment, created) = fast(&stub)
+        .create_comment_once(&input)
+        .await
+        .expect("confirmed");
+    assert_eq!((comment.id.as_str(), created), ("c-7", true));
+}
+
+#[test]
+fn operations_know_if_a_resend_is_safe() {
+    use crate::graphql::ops;
+    assert!(ops::viewer().is_idempotent());
+    assert!(ops::issue("ENG-1").is_idempotent());
+    assert!(ops::find_issue("i").is_idempotent());
+    assert!(ops::update_issue("i", &IssueUpdate::default()).is_idempotent());
+    assert!(!ops::create_issue(&IssueCreate::new("t", "T")).is_idempotent());
+    assert!(ops::create_issue(&IssueCreate::new("t", "T").with_stable_id("k")).is_idempotent());
+    assert!(!ops::create_comment(&CommentCreate::new("i", "b")).is_idempotent());
+    assert!(ops::create_comment(&CommentCreate::new("i", "b").with_stable_id("k")).is_idempotent());
+    let thought = crate::graphql::ActivityContent::Thought { body: "b".into() };
+    assert!(!ops::create_agent_activity("s", &thought, None).is_idempotent());
+    assert!(ops::create_agent_activity("s", &thought, Some("a")).is_idempotent());
+    assert!(!ops::delete_webhook("w").is_idempotent());
+    assert!(!Operation::new("mutation { x }", json!({}), "x").is_idempotent());
+    assert!(
+        Operation::new("mutation { x }", json!({}), "x")
+            .idempotent()
+            .is_idempotent()
+    );
+    assert!(Operation::new("  # note\n{ x }", json!({}), "x").is_idempotent());
+}
+
+#[test]
+fn documents_are_classified() {
+    use crate::graphql::is_query;
+    for query in [
+        "{ a }",
+        "query { a }",
+        "query Q { a }",
+        "\u{feff}query{a}",
+        ",{a}",
+        "# c\nquery{a}",
+    ] {
+        assert!(is_query(query), "{query:?}");
+    }
+    for other in [
+        "mutation { a }",
+        "queryX { a }",
+        "# query\nmutation{a}",
+        "subscription { a }",
+        "",
+        "x",
+    ] {
+        assert!(!is_query(other), "{other:?}");
+    }
+}
+
+#[test]
+fn retry_policy_is_clamped() {
+    let rule = RetryPolicy::new(u32::MAX, Duration::MAX).rule();
+    assert_eq!(rule.max_attempts, crate::policy::MAX_RETRIES + 1);
+    assert_eq!(rule.max_wait_ms, u64::MAX);
+    assert_eq!(RetryPolicy::new(0, Duration::ZERO).rule().max_attempts, 1);
 }
