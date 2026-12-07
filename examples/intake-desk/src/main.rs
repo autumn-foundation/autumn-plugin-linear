@@ -62,7 +62,7 @@
 //!   cargo run --locked --manifest-path examples/intake-desk/Cargo.toml
 //! ```
 
-// camel 0.57 `CamelError` is 168 bytes. The camel API returns it by value.
+// camel 0.72 `CamelError` is large. The camel API returns it by value.
 #![allow(clippy::result_large_err)]
 
 mod auth;
