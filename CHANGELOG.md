@@ -27,6 +27,10 @@
   after a 5xx or a lost reply on an idempotent call.
 - The `intake-desk` example moves to autumn-harvest 0.11 and harvest-camel
   0.5, and builds the plugin from this repository again.
+- The `intake-desk` example moves to the San Mateo 2026-12 release
+  (san-mateo 0.2, san-mateo-camel 0.2), harvest-camel 0.6 and camel 0.72.
+  Its `san-mateo:` GraphQL route has no idempotency key, so San Mateo no
+  longer sends it again after a 5xx or a network error.
 
 ## [0.3.0] - 2026-11-20
 
