@@ -4,6 +4,8 @@ on:
   push:
   pull_request:
 
+# Each step runs one `cargo xtask` task. `cargo xtask list` shows the
+# commands, and `cargo xtask ci` runs the same gates locally.
 jobs:
   check:
     runs-on: ubuntu-latest
@@ -13,13 +15,13 @@ jobs:
         with:
           components: rustfmt, clippy
       - name: fmt
-        run: cargo fmt --all -- --check
+        run: cargo xtask fmt
       - name: clippy
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+        run: cargo xtask clippy
+      - name: The xtask crate and the CI guards
+        run: cargo xtask self-check
       - name: test
-        run: cargo test --locked --all-targets --all-features
-      - name: doc tests
-        run: cargo test --locked --doc
+        run: cargo xtask test
 
   msrv:
     runs-on: ubuntu-latest
@@ -30,7 +32,7 @@ jobs:
           toolchain: "1.97"
           components: clippy
       - name: clippy (MSRV 1.97)
-        run: cargo clippy --locked --all-targets --all-features -- -D warnings
+        run: cargo xtask msrv
 
   coverage:
     runs-on: ubuntu-latest
@@ -41,39 +43,25 @@ jobs:
           components: llvm-tools-preview
       - uses: taiki-e/install-action@cargo-llvm-cov
       - name: coverage (fail under 85 % lines)
-        run: cargo llvm-cov --locked --all-features --fail-under-lines 85
+        run: cargo xtask coverage
 
   verus:
     runs-on: ubuntu-latest
-    env:
-      # The same pinned build as san-mateo: Verus from source, z3 from PyPI.
-      VERUS_REV: 2c9bf54cfa6391ee3769f23d8d173b96a0b70560
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "stable"
+      - uses: Swatinem/rust-cache@v2
+      # The key holds the Verus commit pin, so a new pin builds afresh.
       - uses: actions/cache@v4
         with:
           path: ~/verus-src/source/target-verus
-          key: verus-${{ env.VERUS_REV }}
-      # Build Verus outside the repo: in the repo, cargo takes it as part of
-      # this package.
-      - name: Build Verus
-        run: |
-          set -eu
-          mkdir -p "$HOME/verus-src" && cd "$HOME/verus-src"
-          git init -q
-          git fetch -q --depth 1 https://github.com/verus-lang/verus "$VERUS_REV"
-          git checkout -q FETCH_HEAD
-          pip download -q --no-deps z3-solver==4.16.0.0 -d /tmp/z3
-          python3 -m zipfile -e /tmp/z3/*.whl /tmp/z3/x
-          cp /tmp/z3/x/z3_solver-4.16.0.0.data/data/bin/z3 source/z3
-          chmod +x source/z3
-          cd source
-          rustup toolchain install
-          bash -c 'source ../tools/activate && vargo build --release'
+          key: verus-${{ hashFiles('xtask/src/verus.rs') }}
+      # Verus builds from source at the commit that xtask pins, with z3
+      # from the pinned PyPI wheel (SHA-256 checked).
       - name: Verify the policy spec
-        run: |
-          VERUS_Z3_PATH="$HOME/verus-src/source/z3" \
-            "$HOME/verus-src/source/target-verus/release/verus" verus/policy.rs
+        run: cargo xtask verus
 
   intake-desk:
     runs-on: ubuntu-latest
@@ -97,12 +85,6 @@ jobs:
         with:
           components: rustfmt, clippy
       - name: libpq
-        run: sudo apt-get update && sudo apt-get install -y libpq-dev
+        run: cargo xtask libpq
       - name: fmt
-        run: cargo fmt --manifest-path examples/intake-desk/Cargo.toml --check
-      - name: clippy
-        run: cargo clippy --locked --manifest-path examples/intake-desk/Cargo.toml --all-targets -- -D warnings
-      - name: test
-        run: cargo test --locked --manifest-path examples/intake-desk/Cargo.toml
-      - name: run
-        run: cargo run --locked --manifest-path examples/intake-desk/Cargo.toml
+        run: cargo xtask intake-desk
