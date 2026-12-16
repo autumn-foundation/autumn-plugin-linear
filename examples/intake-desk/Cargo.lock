@@ -4705,7 +4705,7 @@ dependencies = [
 [[package]]
 name = "san-mateo"
 version = "0.3.0"
-source = "git+https://github.com/autumn-foundation/san-mateo?branch=claude%2Fproject-thread-2npuyo#1b303148cd8a3f9342513c6a0753b2f7c25749b0"
+source = "git+https://github.com/autumn-foundation/san-mateo?rev=91490c10c64dba5f7106702bee9e1188bcf04273#91490c10c64dba5f7106702bee9e1188bcf04273"
 dependencies = [
  "aes-gcm 0.10.3",
  "async-trait",
@@ -4744,7 +4744,7 @@ dependencies = [
 [[package]]
 name = "san-mateo-camel"
 version = "0.3.0"
-source = "git+https://github.com/autumn-foundation/san-mateo?branch=claude%2Fproject-thread-2npuyo#1b303148cd8a3f9342513c6a0753b2f7c25749b0"
+source = "git+https://github.com/autumn-foundation/san-mateo?rev=91490c10c64dba5f7106702bee9e1188bcf04273#91490c10c64dba5f7106702bee9e1188bcf04273"
 dependencies = [
  "async-trait",
  "camel-api",
