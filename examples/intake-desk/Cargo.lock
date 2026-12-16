@@ -2493,7 +2493,7 @@ dependencies = [
 [[package]]
 name = "harvest-camel"
 version = "0.7.0"
-source = "git+https://github.com/autumn-foundation/harvest-camel?branch=claude%2Fproject-thread-70ndo9#288fd0712f5978c125a254e79ba412f882dfff07"
+source = "git+https://github.com/autumn-foundation/harvest-camel?rev=becf5f8d6b2934946843d48a32f0e5246f691dba#becf5f8d6b2934946843d48a32f0e5246f691dba"
 dependencies = [
  "async-trait",
  "autumn-harvest",
