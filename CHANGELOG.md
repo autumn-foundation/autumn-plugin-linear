@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
+### Changed
+
+- **Breaking:** Support `autumn-web` 0.12. The plugin now needs `autumn-web`
+  0.12. Apps on `autumn-web` 0.11 stay on 0.3.0.
+
 ### Added
 
 - The client retries under a verified policy (`policy::decide`, proved in

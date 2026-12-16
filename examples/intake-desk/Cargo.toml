@@ -18,10 +18,10 @@ path = "src/main.rs"
 
 [dependencies]
 autumn-plugin-linear = { path = "../.." }
-autumn-web = "0.11"
-autumn-harvest = "0.11.0"
-autumn-harvest-plugin = { version = "0.11.0", features = ["connectors"] }
-harvest-camel = "0.6.0"
+autumn-web = "0.12"
+autumn-harvest = "0.12.0"
+autumn-harvest-plugin = { version = "0.12.0", features = ["connectors"] }
+harvest-camel = "0.7.0"
 camel-api = "0.72"
 camel-builder = "0.72"
 camel-component-direct = "0.72"
@@ -46,3 +46,7 @@ unwrap_used = "warn"
 expect_used = "warn"
 redundant_pub_crate = "allow"
 module_name_repetitions = "allow"
+
+# harvest-camel 0.7 is not on crates.io yet. Drop this table after it is.
+[patch.crates-io]
+harvest-camel = { git = "https://github.com/autumn-foundation/harvest-camel", rev = "becf5f8d6b2934946843d48a32f0e5246f691dba" }
