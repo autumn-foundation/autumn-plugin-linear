@@ -539,7 +539,7 @@ dependencies = [
  "maud",
  "moka",
  "multer",
- "nix 0.32.0",
+ "nix",
  "p256",
  "percent-encoding",
  "pin-project-lite",
@@ -2493,7 +2493,8 @@ dependencies = [
 [[package]]
 name = "harvest-camel"
 version = "0.7.0"
-source = "git+https://github.com/autumn-foundation/harvest-camel?rev=becf5f8d6b2934946843d48a32f0e5246f691dba#becf5f8d6b2934946843d48a32f0e5246f691dba"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c200fcf7736c4d4e35afcd36afd9e26d6ed9881898fb6d2e491a0eb45e0eda40"
 dependencies = [
  "async-trait",
  "autumn-harvest",
@@ -3450,18 +3451,6 @@ name = "multiversion_no_op"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
-
-[[package]]
-name = "nix"
-version = "0.31.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cf20d2fde8ff38632c426f1165ed7436270b44f199fc55284c38276f9db47c3d"
-dependencies = [
- "bitflags",
- "cfg-if",
- "cfg_aliases",
- "libc",
-]
 
 [[package]]
 name = "nix"
@@ -4715,16 +4704,17 @@ dependencies = [
 
 [[package]]
 name = "san-mateo"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c30c1ecf3334e040148992d2d719d68f009dcb93c2f3a5dd0a662aec84de76a4"
+version = "0.3.0"
+source = "git+https://github.com/autumn-foundation/san-mateo?branch=claude%2Fproject-thread-2npuyo#1b303148cd8a3f9342513c6a0753b2f7c25749b0"
 dependencies = [
  "aes-gcm 0.10.3",
  "async-trait",
+ "aws-lc-rs",
  "axum",
  "base64 0.22.1",
  "chrono",
  "futures",
+ "getrandom 0.2.17",
  "hex",
  "hmac 0.12.1",
  "http",
@@ -4733,6 +4723,7 @@ dependencies = [
  "regex",
  "reqwest 0.12.28",
  "rustls",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "serde_norway",
@@ -4742,6 +4733,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "toml",
  "tower",
  "tracing",
  "url",
@@ -4751,9 +4743,8 @@ dependencies = [
 
 [[package]]
 name = "san-mateo-camel"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94785862d5b1be45d5432c6782c5b2696c15747f85c48c4158585210ff7888e3"
+version = "0.3.0"
+source = "git+https://github.com/autumn-foundation/san-mateo?branch=claude%2Fproject-thread-2npuyo#1b303148cd8a3f9342513c6a0753b2f7c25749b0"
 dependencies = [
  "async-trait",
  "camel-api",
@@ -6764,7 +6755,7 @@ dependencies = [
  "indexmap",
  "libc",
  "memchr",
- "nix 0.31.3",
+ "nix",
  "typed-path",
  "windows-sys 0.61.2",
  "zeroize",
