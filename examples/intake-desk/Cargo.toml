@@ -46,9 +46,3 @@ unwrap_used = "warn"
 expect_used = "warn"
 redundant_pub_crate = "allow"
 module_name_repetitions = "allow"
-
-# San Mateo 0.3 is not on crates.io yet. Drop this table after it is. Both
-# crates come from one commit, so the graph has one copy of each.
-[patch.crates-io]
-san-mateo = { git = "https://github.com/autumn-foundation/san-mateo", rev = "91490c10c64dba5f7106702bee9e1188bcf04273" }
-san-mateo-camel = { git = "https://github.com/autumn-foundation/san-mateo", rev = "91490c10c64dba5f7106702bee9e1188bcf04273" }
